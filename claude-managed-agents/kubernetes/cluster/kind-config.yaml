@@ -1,0 +1,16 @@
+# Kind cluster for self-hosted Claude Managed Agents: Cilium CNI, runsc handler on every node
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: cma-demo
+networking:
+  podSubnet: "10.244.0.0/16"
+  serviceSubnet: "10.96.0.0/12"
+  disableDefaultCNI: true
+  kubeProxyMode: "none"
+containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc]
+      runtime_type = "io.containerd.runsc.v1"
+nodes:
+  - role: control-plane
+  - role: worker

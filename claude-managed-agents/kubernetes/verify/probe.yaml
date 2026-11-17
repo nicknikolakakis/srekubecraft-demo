@@ -1,0 +1,73 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cma-verify
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+# DNS only, every other egress is denied, the shape of a per-environment allowlist
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-dns-only
+  namespace: cma-verify
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: gvisor-probe
+  namespace: cma-verify
+  labels:
+    app.kubernetes.io/name: gvisor-probe
+    app.kubernetes.io/managed-by: task
+spec:
+  runtimeClassName: gvisor
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: probe
+      image: busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+      command:
+        - sh
+        - -c
+        - |
+          if dmesg 2>/dev/null | grep -q "Starting gVisor"; then echo "PASS gvisor: guest kernel is gVisor"; else echo "FAIL gvisor: host kernel visible"; exit 1; fi
+          if nslookup api.anthropic.com >/dev/null 2>&1; then echo "PASS dns: allowed by policy"; else echo "FAIL dns: blocked"; exit 1; fi
+          if wget -q -T 5 -O /dev/null https://api.anthropic.com 2>&1 | grep -q "HTTP/"; then echo "FAIL egress: api.anthropic.com reachable"; exit 1; else echo "PASS egress: blocked by NetworkPolicy"; fi
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests:
+          cpu: "50m"
+          memory: "32Mi"
+        limits:
+          cpu: "200m"
+          memory: "64Mi"

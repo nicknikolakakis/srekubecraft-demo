@@ -1,0 +1,101 @@
+version: "3"
+
+silent: true
+
+includes:
+  shared:
+    taskfile: ../shared/Taskfile.yml
+    vars:
+      CLUSTER_NAME: "{{.CLUSTER_NAME}}"
+      CILIUM_VERSION: "{{.CILIUM_VERSION}}"
+      EXTRA_TOOLS: "flux jq zstd"
+
+vars:
+  CLUSTER_NAME: cma-demo
+  CILIUM_VERSION: "1.20.1"
+  GVISOR_RELEASE: "20261102.0"
+  GVISOR_SHA512_AARCH64: "e829ca32eef36f4e960460a6dcb094d7945ab507e9bfe0275f09467ab9bfeb846528fddfd42349ad64bb4f5b02148e1065c06e573feb8f6a8b3f47efa30a7d2e"
+  GVISOR_SHA512_X86_64: "3c400f72be459b57b99b1c4f69be96bcd67eef3caf2078e595fc98e688b6b9a3af7802646b3dde7da8a9aba96d34f86be303e0430c7868ab2d13becdd403c0c1"
+
+tasks:
+  # Bootstrap (imperative - runs once before Flux can operate)
+  bootstrap:
+    desc: "Bootstrap: Kind cluster + Cilium CNI + Flux"
+    cmds:
+      - task: shared:cluster:create
+      - task: shared:cilium:install
+      - task: cilium:gvisor
+      - task: shared:flux:install
+
+  cilium:gvisor:
+    desc: Bypass Cilium socket-LB in pod namespaces so gVisor pods reach ClusterIPs
+    cmds:
+      # socket-LB hooks connect() in the host kernel, gVisor's netstack never hits them
+      - helm upgrade cilium cilium/cilium --version {{.CILIUM_VERSION}} -n kube-system --reuse-values --set socketLB.hostNamespaceOnly=true --wait --timeout 5m
+      - kubectl -n kube-system rollout restart ds/cilium
+      - kubectl -n kube-system rollout status ds/cilium --timeout=180s
+      - cilium status --wait
+
+  # gVisor - the sandboxed runtime the cma-sandboxes chart requires
+  gvisor:install:
+    desc: Install gVisor {{.GVISOR_RELEASE}} on every Kind node and register the gvisor RuntimeClass
+    cmds:
+      - |
+        set -euo pipefail
+        arch=$(docker exec {{.CLUSTER_NAME}}-control-plane uname -m)
+        case "$arch" in
+          aarch64) sum="{{.GVISOR_SHA512_AARCH64}}" ;;
+          x86_64) sum="{{.GVISOR_SHA512_X86_64}}" ;;
+          *) echo "unsupported node arch: $arch"; exit 1 ;;
+        esac
+        echo "Downloading gVisor {{.GVISOR_RELEASE}} ($arch)..."
+        rm -rf .gvisor && mkdir -p .gvisor/bin
+        curl -fsSL -o .gvisor/gvisor.tar.zstd "https://storage.googleapis.com/gvisor/releases/release/{{.GVISOR_RELEASE}}/$arch/gvisor.tar.zstd"
+        echo "$sum  .gvisor/gvisor.tar.zstd" | shasum -a 512 -c -
+        zstd -dc .gvisor/gvisor.tar.zstd | tar -xf - -C .gvisor/bin
+        for node in $(kind get nodes --name {{.CLUSTER_NAME}}); do
+          echo "Copying runsc + shim into $node..."
+          docker cp .gvisor/bin/. "$node:/usr/local/bin/"
+        done
+      - kubectl apply -f kubernetes/gvisor/runtimeclass.yaml
+      - echo "gVisor installed, RuntimeClass gvisor -> handler runsc."
+
+  # Flux - agent-sandbox controller + extensions, same install as ../agent-sandbox
+  flux:apply:
+    desc: Apply the Flux GitRepository + Kustomization for the agent-sandbox controller
+    cmds:
+      - kubectl apply -f ../agent-sandbox/kubernetes/flux/agent-sandbox.yaml
+
+  flux:wait:
+    desc: Wait for the agent-sandbox Kustomization to be Ready
+    cmds:
+      - kubectl wait kustomization/agent-sandbox -n flux-system --for=condition=Ready --timeout=300s
+      - kubectl -n agent-sandbox-system rollout status deployment/agent-sandbox-controller --timeout=120s
+      - echo "agent-sandbox controller is Ready."
+
+  # Verify - gVisor kernel + NetworkPolicy egress block, in one probe pod
+  verify:
+    desc: Run the probe pod under gVisor behind a DNS-only egress policy
+    cmds:
+      - kubectl delete pod gvisor-probe -n cma-verify --ignore-not-found
+      - kubectl apply -f kubernetes/verify/probe.yaml
+      - |
+        rc=0
+        kubectl -n cma-verify wait pod/gvisor-probe --for=jsonpath='{.status.phase}'=Succeeded --timeout=120s >/dev/null || rc=1
+        kubectl -n cma-verify logs gvisor-probe
+        exit $rc
+
+  # Full setup + teardown
+  up:
+    desc: "Step 1: cluster, Cilium, Flux, gVisor, agent-sandbox controller, verify"
+    cmds:
+      - task: bootstrap
+      - task: gvisor:install
+      - task: flux:apply
+      - task: flux:wait
+      - task: verify
+
+  down:
+    desc: Delete the Kind cluster (run this yourself)
+    cmds:
+      - task: shared:cluster:delete
