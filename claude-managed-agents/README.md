@@ -1,12 +1,12 @@
 # Self-hosted Claude Managed Agents on Kind
 
-Work in progress. The goal is to run [self-hosted Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/self-hosted) (private beta) on a local Kind cluster using the `generic` platform of the `cma-sandboxes` chart.
+Run [Claude Managed Agents self-hosted sandboxes](https://platform.claude.com/docs/en/managed-agents/self-hosted-sandboxes) on a local Kind cluster. Anthropic runs the agent loop; every session's commands run in a gVisor pod here, with egress limited to `api.anthropic.com`. Fully [self-hosted Managed Agents](https://platform.claude.com/docs/en/managed-agents/self-hosted) (private beta) is step 3.
 
 | Step | What | Status |
 | --- | --- | --- |
 | 1 | Cluster prerequisites the charts need: Kubernetes 1.30+, upstream agent-sandbox controller with extensions, a sandboxed `RuntimeClass` (gVisor), a CNI that enforces NetworkPolicy (Cilium) | Done |
 | 2 | Self-hosted sandboxes: Anthropic runs the agent loop, tool calls run in gVisor pods here via the public `cma-sandboxes` chart, egress locked to `api.anthropic.com` | Done |
-| 3 | Full self-hosted: `cma-server` + `cma-sandboxes` charts from the release archive | TODO, needs beta access |
+| 3 | Full self-hosted: the `cma-server` chart from the private-beta release archive, with the step 2 sandboxes pointed at it | TODO, needs beta access |
 
 | Component | Version |
 | --- | --- |
@@ -21,7 +21,7 @@ Work in progress. The goal is to run [self-hosted Claude Managed Agents](https:/
 ## Prerequisites
 
 - Docker, `kind`, `kubectl`, `helm`, `cilium` CLI, `flux` CLI, `task`, `jq`, `zstd`
-- Step 2: `ant` CLI, `gopass`, `openssl`, a Claude API key (laptop only, never in the cluster)
+- Step 2: `ant` CLI, `gopass`, `openssl`, `uv`, `yq`, and a Claude API key: on the laptop, or in the `cma-client` namespace for `task cma:job`, never in `cma` where the model's commands run
 
 ## Quickstart
 
@@ -68,7 +68,7 @@ task cma:job PROMPT="..."
 
 The API key and the model-authored commands never share a namespace: `cma-client` has the key, `cma` runs the commands and only the dispatcher there holds the environment key.
 
-Removal (no Helm release, so do it in the chart guide's order): `kubectl -n cma scale deploy cma-dispatcher --replicas=0`, delete `sandboxwarmpool cma-sandbox` and all `sandboxclaims`, wait until `kubectl -n cma get sandboxes,pods,pvc` is empty, then `kubectl delete -k kubernetes/cma`.
+Removal (no Helm release, so do it in the chart guide's order): `kubectl -n cma scale deploy cma-dispatcher --replicas=0`, delete `sandboxwarmpool cma-sandbox` and all `sandboxclaims`, wait until `kubectl -n cma get sandboxes,pods,pvc` is empty, then `kubectl delete -k kubernetes/cma`. `kubectl delete namespace cma-client` removes the Job and the API key Secret.
 
 ## Gotchas found while building this
 
