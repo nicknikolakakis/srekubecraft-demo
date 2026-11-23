@@ -16,6 +16,10 @@ vars:
   GVISOR_RELEASE: "20261102.0"
   GVISOR_SHA512_AARCH64: "e829ca32eef36f4e960460a6dcb094d7945ab507e9bfe0275f09467ab9bfeb846528fddfd42349ad64bb4f5b02148e1065c06e573feb8f6a8b3f47efa30a7d2e"
   GVISOR_SHA512_X86_64: "3c400f72be459b57b99b1c4f69be96bcd67eef3caf2078e595fc98e688b6b9a3af7802646b3dde7da8a9aba96d34f86be303e0430c7868ab2d13becdd403c0c1"
+  CMA_CHART: oci://us-docker.pkg.dev/anthropic-public-registry/sandboxes/charts/cma-sandboxes
+  CMA_CHART_VERSION: "0.1.0"
+  CMA_ENV_KEY_PATH: personal/anthropic/cma-env-key
+  ANTHROPIC_API_KEY_PATH: personal/anthropic/key
 
 tasks:
   # Bootstrap (imperative - runs once before Flux can operate)
@@ -60,11 +64,11 @@ tasks:
       - kubectl apply -f kubernetes/gvisor/runtimeclass.yaml
       - echo "gVisor installed, RuntimeClass gvisor -> handler runsc."
 
-  # Flux - agent-sandbox controller + extensions, same install as ../agent-sandbox
+  # Flux - agent-sandbox controller + extensions, pinned to what cma-sandboxes was run on
   flux:apply:
     desc: Apply the Flux GitRepository + Kustomization for the agent-sandbox controller
     cmds:
-      - kubectl apply -f ../agent-sandbox/kubernetes/flux/agent-sandbox.yaml
+      - kubectl apply -f kubernetes/flux/agent-sandbox.yaml
 
   flux:wait:
     desc: Wait for the agent-sandbox Kustomization to be Ready
@@ -83,6 +87,97 @@ tasks:
         rc=0
         kubectl -n cma-verify wait pod/gvisor-probe --for=jsonpath='{.status.phase}'=Succeeded --timeout=120s >/dev/null || rc=1
         kubectl -n cma-verify logs gvisor-probe
+        exit $rc
+
+  # Step 2 - self-hosted sandboxes with the cma-sandboxes chart, egress locked to api.anthropic.com
+  cma:render:
+    desc: Render cma-sandboxes {{.CMA_CHART_VERSION}} into kubernetes/cma/chart.yaml
+    cmds:
+      - helm template cma {{.CMA_CHART}} --version {{.CMA_CHART_VERSION}} --namespace cma -f kubernetes/cma/values.yaml > kubernetes/cma/chart.yaml
+
+  cma:namespace:
+    desc: Create the restricted cma namespace
+    cmds:
+      - kubectl apply -f kubernetes/cma/namespace.yaml
+
+  cma:tls:
+    desc: Self-signed dispatcher certificate, served by the dispatcher and trusted by sandboxes
+    cmds:
+      - |
+        set -euo pipefail
+        tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 825 \
+          -subj "/CN=cma-dispatcher.cma.svc" -addext "subjectAltName=DNS:cma-dispatcher.cma.svc" \
+          -keyout "$tmp/tls.key" -out "$tmp/tls.crt" 2>/dev/null
+        kubectl -n cma create secret tls cma-dispatcher-tls --cert="$tmp/tls.crt" --key="$tmp/tls.key" --dry-run=client -o yaml | kubectl apply -f -
+        kubectl -n cma create configmap cma-dispatcher-ca --from-file=ca.crt="$tmp/tls.crt" --dry-run=client -o yaml | kubectl apply -f -
+
+  cma:secret:
+    desc: Load the environment key from gopass into the cma-environment Secret (run this yourself)
+    cmds:
+      - |
+        set -euo pipefail
+        env_id=$(jq -r '.resources["./environment.yaml"].id' anthropic/claude-lock.json)
+        # key goes through stdin, never through argv
+        gopass show -o {{.CMA_ENV_KEY_PATH}} | kubectl -n cma create secret generic cma-environment \
+          --from-file=ANTHROPIC_ENVIRONMENT_KEY=/dev/stdin \
+          --from-literal=ANTHROPIC_ENVIRONMENT_ID="$env_id" \
+          --from-literal=ANTHROPIC_BASE_URL=https://api.anthropic.com \
+          --dry-run=client -o yaml | kubectl apply -f -
+
+  cma:apply:
+    desc: Apply the chart minus its public-internet policy, plus the api.anthropic.com CNP
+    cmds:
+      - kubectl apply -k kubernetes/cma
+      - kubectl -n cma rollout status deployment/cma-dispatcher --timeout=180s
+      - kubectl -n cma get sandboxwarmpool cma-sandbox
+
+  cma:session:
+    desc: Start a session from the laptop and print the reply (run this yourself, PROMPT="..." optional)
+    env:
+      CMA_PROMPT: "{{.PROMPT}}"
+    cmds:
+      # API key stays on the laptop, the cluster only ever sees the environment key
+      - ANTHROPIC_API_KEY="$(gopass show -o {{.ANTHROPIC_API_KEY_PATH}})" uv run anthropic/session.py
+
+  # Sessions from inside the cluster, API key in its own namespace, never in cma
+  cma:client:image:
+    desc: Build the session image and load it into Kind
+    dir: anthropic
+    cmds:
+      - docker build -q -t cma-session:local .
+      - kind load docker-image cma-session:local --name {{.CLUSTER_NAME}}
+
+  cma:client:apply:
+    desc: Create the cma-client namespace and its api.anthropic.com-only egress policy
+    cmds:
+      - kubectl apply -f kubernetes/cma-client/namespace.yaml -f kubernetes/cma-client/egress-anthropic-only.yaml
+
+  cma:client:secret:
+    desc: Load the Claude API key from gopass into cma-client (run this yourself)
+    cmds:
+      - |
+        set -euo pipefail
+        gopass show -o {{.ANTHROPIC_API_KEY_PATH}} | kubectl -n cma-client create secret generic anthropic-api-key \
+          --from-file=ANTHROPIC_API_KEY=/dev/stdin --dry-run=client -o yaml | kubectl apply -f -
+
+  cma:job:
+    desc: Start a session from a Job in cma-client and print its reply (PROMPT="..." optional)
+    env:
+      CMA_PROMPT: "{{.PROMPT}}"
+    cmds:
+      - kubectl -n cma-client delete job cma-session --ignore-not-found
+      - |
+        set -euo pipefail
+        if [ -n "$CMA_PROMPT" ]; then
+          yq '(.spec.template.spec.containers[0].env[] | select(.name == "CMA_PROMPT")).value = strenv(CMA_PROMPT)' kubernetes/cma-client/job.yaml | kubectl apply -f -
+        else
+          kubectl apply -f kubernetes/cma-client/job.yaml
+        fi
+      - |
+        rc=0
+        kubectl -n cma-client wait job/cma-session --for=condition=Complete --timeout=180s >/dev/null || rc=1
+        kubectl -n cma-client logs job/cma-session
         exit $rc
 
   # Full setup + teardown

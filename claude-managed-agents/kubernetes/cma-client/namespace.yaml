@@ -1,0 +1,8 @@
+# holds the Claude API key, kept apart from the cma namespace where model-authored commands run
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cma-client
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest

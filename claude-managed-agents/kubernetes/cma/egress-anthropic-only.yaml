@@ -1,0 +1,29 @@
+# replaces the chart's cma-sandbox-internet: sandboxes reach api.anthropic.com:443 only
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: cma-sandbox-egress-anthropic
+  namespace: cma
+spec:
+  endpointSelector:
+    matchLabels:
+      anthropic.com/role: sandbox
+  egress:
+    - toFQDNs:
+        - matchName: api.anthropic.com
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+    # toFQDNs only learns IPs through Cilium's DNS proxy, so DNS must hit an L7 dns rule
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+          rules:
+            dns:
+              - matchPattern: "*"

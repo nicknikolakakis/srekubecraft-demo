@@ -1,0 +1,6 @@
+# yaml-language-server: $schema=https://platform.claude.com/schemas/ant/beta/agent.json
+name: cma-demo-kind
+model: claude-haiku-5-5
+system: You run inside a sandbox. Use the bash tool to answer questions about your environment.
+tools:
+  - type: agent_toolset_20260401

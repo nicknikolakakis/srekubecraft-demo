@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  # helm template output of cma-sandboxes 0.1.0, written by task cma:render
+  - chart.yaml
+  - egress-anthropic-only.yaml
+patches:
+  # NetworkPolicies only add allows, so the chart's public-internet policy must go
+  - patch: |-
+      $patch: delete
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: cma-sandbox-internet
+        namespace: cma

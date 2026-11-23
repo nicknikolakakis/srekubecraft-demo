@@ -1,0 +1,470 @@
+---
+# Source: cma-sandboxes/templates/networkpolicy-dispatcher-ingress.yaml
+# The dispatcher answers only sandbox pods. Its egress is left open: it dials
+# the CMA server and the Kubernetes API.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cma-dispatcher-ingress
+  namespace: cma
+spec:
+  podSelector:
+    matchLabels:
+      anthropic.com/role: dispatcher
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              anthropic.com/role: sandbox
+      ports:
+        - protocol: TCP
+          port: 8443
+
+---
+# Source: cma-sandboxes/templates/networkpolicy-sandbox-baseline.yaml
+# Sandbox pods reach cluster DNS, and nothing reaches them except the
+# dispatcher.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cma-sandbox-baseline
+  namespace: cma
+spec:
+  podSelector:
+    matchLabels:
+      anthropic.com/role: sandbox
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              anthropic.com/role: dispatcher
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+
+---
+# Source: cma-sandboxes/templates/networkpolicy-sandbox-internet.yaml
+# This policy opens the public IPv4 internet to sandbox pods, and no private
+# range. It is the whole public allowance, since the SandboxTemplate turns the
+# controller's managed policy off. IPv6 egress stays closed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cma-sandbox-internet
+  namespace: cma
+spec:
+  podSelector:
+    matchLabels:
+      anthropic.com/role: sandbox
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              # Carrier-grade NAT: GKE and EKS place pod and service ranges here.
+              - 100.64.0.0/10
+              # Link-local, including the cloud metadata server 169.254.169.254.
+              - 169.254.0.0/16
+              # Azure's WireServer and Oracle Cloud's metadata address sit in
+              # public space.
+              - 168.63.129.16/32
+              - 192.0.0.192/32
+
+---
+# Source: cma-sandboxes/templates/networkpolicy-sandbox-to-dispatcher.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cma-sandbox-to-dispatcher
+  namespace: cma
+spec:
+  podSelector:
+    matchLabels:
+      anthropic.com/role: sandbox
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              anthropic.com/role: dispatcher
+      ports:
+        - protocol: TCP
+          port: 8443
+
+---
+# Source: cma-sandboxes/templates/dispatcher-rbac.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cma-dispatcher
+  namespace: cma
+
+---
+# Source: cma-sandboxes/templates/sandbox-serviceaccount.yaml
+# The sandbox identity exists only so the dispatcher can verify the projected
+# token a sandbox presents. It has no Role and no RoleBinding.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cma-sandbox
+  namespace: cma
+automountServiceAccountToken: false
+
+---
+# Source: cma-sandboxes/templates/dispatcher-rbac.yaml
+# system:auth-delegator is the built-in ClusterRole that grants TokenReview and
+# SubjectAccessReview and nothing else. The name ends in the namespace so two
+# releases in one cluster hold separate bindings.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cma-dispatcher-auth-delegator-cma
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: cma-dispatcher
+    namespace: cma
+
+---
+# Source: cma-sandboxes/templates/dispatcher-rbac.yaml
+# Nothing reads Secrets: the environment key reaches the dispatcher as an
+# environment variable, and no code path reads Secrets through the API.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cma-dispatcher
+  namespace: cma
+rules:
+  - apiGroups: ["extensions.agents.x-k8s.io"]
+    resources: ["sandboxclaims"]
+    verbs: ["create", "get", "list", "watch", "patch", "delete"]
+  - apiGroups: ["extensions.agents.x-k8s.io"]
+    resources: ["sandboxwarmpools"]
+    verbs: ["get"]
+  - apiGroups: ["agents.x-k8s.io"]
+    resources: ["sandboxes"]
+    verbs: ["get", "list", "watch", "patch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+
+---
+# Source: cma-sandboxes/templates/dispatcher-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cma-dispatcher
+  namespace: cma
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cma-dispatcher
+subjects:
+  - kind: ServiceAccount
+    name: cma-dispatcher
+    namespace: cma
+
+---
+# Source: cma-sandboxes/templates/dispatcher.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: cma-dispatcher
+  namespace: cma
+spec:
+  selector:
+    anthropic.com/role: dispatcher
+  ports:
+    - name: https
+      port: 8443
+      targetPort: https
+
+---
+# Source: cma-sandboxes/templates/dispatcher.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cma-dispatcher
+  namespace: cma
+  labels:
+    anthropic.com/role: dispatcher
+spec:
+  # Recreate, not a rolling update, so two replicas never poll the
+  # environment's work queue at once.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      anthropic.com/role: dispatcher
+  template:
+    metadata:
+      labels:
+        anthropic.com/role: dispatcher
+    spec:
+      serviceAccountName: cma-dispatcher
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: dispatcher
+          image: us-docker.pkg.dev/anthropic-public-registry/sandboxes/cma-dispatcher@sha256:237ec7884552a7c077b013e489e0ffa9a2bd8b4e863c07579f722d179a052a6e
+          command: ["cma-dispatcher"]
+          ports:
+            - name: https
+              containerPort: 8443
+          env:
+            - name: ANTHROPIC_ENVIRONMENT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: cma-environment
+                  key: ANTHROPIC_ENVIRONMENT_KEY
+            - name: ANTHROPIC_ENVIRONMENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: cma-environment
+                  key: ANTHROPIC_ENVIRONMENT_ID
+            - name: ANTHROPIC_BASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: cma-environment
+                  key: ANTHROPIC_BASE_URL
+            - name: CMA_DISPATCHER_LISTEN
+              value: ":8443"
+            - name: CMA_DISPATCHER_TLS_CERT_FILE
+              value: /etc/cma-dispatcher/tls/tls.crt
+            - name: CMA_DISPATCHER_TLS_KEY_FILE
+              value: /etc/cma-dispatcher/tls/tls.key
+            - name: CMA_DISPATCHER_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: CMA_DISPATCHER_API_VERSION
+              value: v1beta1
+            - name: CMA_DISPATCHER_SANDBOX_TEMPLATE
+              value: cma-sandbox
+            - name: CMA_DISPATCHER_WARM_POOL
+              value: cma-sandbox
+            - name: CMA_DISPATCHER_SANDBOX_SERVICE_ACCOUNT
+              value: cma-sandbox
+            - name: CMA_DISPATCHER_TOKEN_AUDIENCE
+              value: cma-dispatcher
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: https
+              scheme: HTTPS
+            periodSeconds: 5
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: https
+              scheme: HTTPS
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: https
+              scheme: HTTPS
+            periodSeconds: 30
+          resources:
+            limits:
+              memory: 512Mi
+            requests:
+              cpu: 100m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/cma-dispatcher/tls
+              readOnly: true
+      volumes:
+        - name: tls
+          secret:
+            secretName: cma-dispatcher-tls
+
+---
+# Source: cma-sandboxes/templates/sandbox-template.yaml
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: cma-sandbox
+  namespace: cma
+spec:
+  # The controller's own managed NetworkPolicy leaves 100.64.0.0/10 open, so
+  # this chart's policies are the whole allowance and the managed one is off.
+  networkPolicyManagement: Unmanaged
+  envVarsInjectionPolicy: Disallowed
+  volumeClaimTemplatesPolicy: Disallowed
+  volumeClaimTemplates:
+    - metadata:
+        name: workspace
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
+  podTemplate:
+    metadata:
+      labels:
+        anthropic.com/role: sandbox
+    spec:
+      runtimeClassName: gvisor
+      serviceAccountName: cma-sandbox
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        # Group 1000 is what the two containers share: fetch writes the session
+        # files for it, and the workspace volume belongs to it.
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        # fetch alone holds what the dispatcher accepts. It collects the pod's
+        # work item once and writes it to /run/cma. It proves who the pod is
+        # with a projected service-account token where the cluster allows one.
+        # The GKE add-on bans that token, so there the dispatcher points this
+        # container at a per-sandbox nonce Secret instead.
+        - name: fetch
+          image: us-docker.pkg.dev/anthropic-public-registry/sandboxes/cma-sandbox@sha256:d686b816635367985352f25a28801d89a1953d0b1beff347b1a6e14e77b11956
+          command: ["cma-sandbox-fetch"]
+          env:
+            - name: CMA_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: CMA_DISPATCHER_URL
+              value: https://cma-dispatcher.$(CMA_NAMESPACE).svc:8443
+            - name: CMA_CA_FILE
+              value: /etc/cma-dispatcher/ca.crt
+            - name: CMA_SHARED_DIR
+              value: /run/cma
+            - name: CMA_FETCH_DIR
+              value: /run/cma-fetch
+            - name: CMA_SA_TOKEN_FILE
+              value: /var/run/secrets/cma-dispatcher/token
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              # The GKE add-on's admission policy requires a cpu limit on every
+              # container.
+              cpu: 500m
+              memory: 64Mi
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: run-cma
+              mountPath: /run/cma
+            # The session's code can rename entries of /run/cma, so what fetch
+            # reads back lives where only fetch mounts.
+            - name: fetch-scratch
+              mountPath: /run/cma-fetch
+            - name: dispatcher-ca
+              mountPath: /etc/cma-dispatcher
+              readOnly: true
+            - name: dispatcher-token
+              mountPath: /var/run/secrets/cma-dispatcher
+              readOnly: true
+        # worker runs the session as another user with nothing the dispatcher
+        # accepts: it reads the session files fetch wrote and runs ant.
+        - name: worker
+          image: us-docker.pkg.dev/anthropic-public-registry/sandboxes/cma-sandbox@sha256:d686b816635367985352f25a28801d89a1953d0b1beff347b1a6e14e77b11956
+          command: ["cma-sandbox-worker"]
+          env:
+            - name: CMA_MAX_IDLE
+              value: "30m"
+          resources:
+            limits:
+              cpu: "1"
+              memory: 1Gi
+            requests:
+              cpu: 250m
+              memory: 512Mi
+          securityContext:
+            runAsUser: 1001
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+            - name: run-cma
+              mountPath: /run/cma
+            - name: tmp
+              mountPath: /tmp
+            - name: memory
+              mountPath: /mnt/memory
+      volumes:
+        - name: run-cma
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: fetch-scratch
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: memory
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: dispatcher-ca
+          configMap:
+            name: cma-dispatcher-ca
+        - name: dispatcher-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: cma-dispatcher
+                  expirationSeconds: 600
+                  path: token
+
+---
+# Source: cma-sandboxes/templates/sandbox-warmpool.yaml
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxWarmPool
+metadata:
+  name: cma-sandbox
+  namespace: cma
+spec:
+  replicas: 1
+  sandboxTemplateRef:
+    name: cma-sandbox
+  updateStrategy:
+    type: Recreate

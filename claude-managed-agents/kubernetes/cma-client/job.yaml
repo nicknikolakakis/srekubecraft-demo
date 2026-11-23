@@ -1,0 +1,49 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cma-session
+  namespace: cma-client
+  labels:
+    app.kubernetes.io/name: cma-session
+    app.kubernetes.io/managed-by: task
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cma-session
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: session
+          # built locally and loaded into Kind by task cma:client:image
+          image: cma-session:local
+          imagePullPolicy: Never
+          env:
+            - name: CMA_TITLE
+              value: "cma:session k8s job"
+            - name: CMA_PROMPT
+              value: "Run: uname -a; dmesg | head -3; curl -sS -m 5 https://example.com"
+          envFrom:
+            - secretRef:
+                name: anthropic-api-key
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi

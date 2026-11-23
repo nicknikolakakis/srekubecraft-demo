@@ -1,0 +1,22 @@
+platform: generic
+image:
+  # digests from the sandboxes-v0.1.0 release notes
+  dispatcherDigest: sha256:237ec7884552a7c077b013e489e0ffa9a2bd8b4e863c07579f722d179a052a6e
+  sandboxDigest: sha256:d686b816635367985352f25a28801d89a1953d0b1beff347b1a6e14e77b11956
+sandbox:
+  # demo sized for a laptop Kind cluster
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  workspace:
+    size: 1Gi
+  warmPoolSize: 1
+egress:
+  # Kind API (172.18.0.0/16), pods (10.244/16) and services (10.96/12) are all private
+  clusterIsPrivate: true
+  cmaServer:
+    public: true

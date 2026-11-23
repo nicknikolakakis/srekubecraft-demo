@@ -1,1 +1,3 @@
 .gvisor/
+# org, workspace, environment and agent IDs; ant apply writes it per account
+anthropic/claude-lock.json

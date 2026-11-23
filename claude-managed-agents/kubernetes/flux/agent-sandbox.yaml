@@ -1,0 +1,31 @@
+# agent-sandbox controller + extensions at v1.0.1, the version cma-sandboxes 0.1.0 was run on
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: agent-sandbox
+  namespace: flux-system
+spec:
+  interval: 1h
+  url: https://github.com/kubernetes-sigs/agent-sandbox
+  ref:
+    tag: v1.0.1
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: agent-sandbox
+  namespace: flux-system
+spec:
+  interval: 1h
+  sourceRef:
+    kind: GitRepository
+    name: agent-sandbox
+  path: ./k8s
+  prune: true
+  wait: true
+  timeout: 5m
+  # source tree ships ko:// refs, rewrite to the published image by digest
+  images:
+    - name: ko://sigs.k8s.io/agent-sandbox/cmd/agent-sandbox-controller
+      newName: registry.k8s.io/agent-sandbox/agent-sandbox-controller
+      digest: sha256:e1787f95cda406e2d81322e8637b6dfa2d77514fbbd0536a872b8e5d409b7154
