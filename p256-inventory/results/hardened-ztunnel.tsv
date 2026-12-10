@@ -1,0 +1,4 @@
+ztunnel-memory		ca	ECDSA-P384	ECDSA-SHA384	5efd881467de
+ztunnel-memory		ca	ECDSA-P384	ECDSA-SHA384	02f284d1f751
+ztunnel-memory		leaf	ECDSA-P256	ECDSA-SHA384	16ace7036c9d
+ztunnel-memory		leaf	ECDSA-P256	ECDSA-SHA384	9937c1359343

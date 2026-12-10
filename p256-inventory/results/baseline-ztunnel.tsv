@@ -1,0 +1,3 @@
+ztunnel-memory		ca	RSA-2048	SHA256-RSA	142cfd6fbfb3
+ztunnel-memory		leaf	ECDSA-P256	SHA256-RSA	b2b7d523d065
+ztunnel-memory		leaf	ECDSA-P256	SHA256-RSA	a56476485d11

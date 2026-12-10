@@ -1,0 +1,48 @@
+version: "3"
+
+silent: true
+
+# PROFILE is baseline (defaults) or hardened (P-384 wherever it can be set)
+vars:
+  PROFILE: '{{.PROFILE | default "baseline"}}'
+
+tasks:
+  build:
+    desc: Test and build the scanner
+    dir: scanner
+    cmds:
+      - go test ./...
+      - go build -o ../bin/scanner .
+
+  up:
+    desc: Kind cluster, Flux, cert-manager, Istio ambient and a small app
+    cmds:
+      - scripts/up.sh {{.PROFILE}}
+
+  inventory:
+    desc: Scan API objects, CA bundles, node PKI and the API server handshake
+    deps: [build]
+    cmds:
+      - scripts/inventory.sh {{.PROFILE}}
+
+  ztunnel:
+    desc: Scan the workload certificates ztunnel holds in memory
+    deps: [build]
+    cmds:
+      - scripts/ztunnel.sh {{.PROFILE}}
+
+  mesh-check:
+    desc: One TCP connection through the mesh
+    cmds:
+      - kubectl --context kind-p256-{{.PROFILE}} apply -f kubernetes/workloads/mesh-check.yaml
+      - kubectl --context kind-p256-{{.PROFILE}} -n shop wait job/mesh-check --for=condition=Complete --timeout=90s
+
+  mldsa:
+    desc: Load an ML-DSA CA and watch what rejects it
+    cmds:
+      - scripts/mldsa.sh {{.PROFILE}}
+
+  down:
+    desc: Delete the kind cluster
+    cmds:
+      - kind delete cluster --name p256-{{.PROFILE}}

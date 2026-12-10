@@ -1,0 +1,91 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: istio-system
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: istio
+  namespace: flux-system
+spec:
+  interval: 1h
+  url: https://blob.istio.io/istio-release/charts
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: istio-base
+  namespace: flux-system
+spec:
+  interval: 1h
+  targetNamespace: istio-system
+  releaseName: istio-base
+  chart:
+    spec:
+      chart: base
+      version: 1.32.1
+      sourceRef:
+        kind: HelmRepository
+        name: istio
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: istio-istiod
+  namespace: flux-system
+spec:
+  interval: 1h
+  targetNamespace: istio-system
+  releaseName: istio-istiod
+  dependsOn:
+    - name: istio-base
+  chart:
+    spec:
+      chart: istiod
+      version: 1.32.1
+      sourceRef:
+        kind: HelmRepository
+        name: istio
+  values:
+    profile: ambient
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: istio-cni
+  namespace: flux-system
+spec:
+  interval: 1h
+  targetNamespace: istio-system
+  releaseName: istio-cni
+  dependsOn:
+    - name: istio-istiod
+  chart:
+    spec:
+      chart: cni
+      version: 1.32.1
+      sourceRef:
+        kind: HelmRepository
+        name: istio
+  values:
+    profile: ambient
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: istio-ztunnel
+  namespace: flux-system
+spec:
+  interval: 1h
+  targetNamespace: istio-system
+  releaseName: ztunnel
+  dependsOn:
+    - name: istio-cni
+  chart:
+    spec:
+      chart: ztunnel
+      version: 1.32.1
+      sourceRef:
+        kind: HelmRepository
+        name: istio
