@@ -1,0 +1,25 @@
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: triage
+  namespace: kagent
+spec:
+  template:
+    ref:
+      name: oncall
+  harnessRef:
+    name: kagent-default
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: triage-tickets
+  namespace: kagent
+spec:
+  template:
+    ref:
+      name: oncall
+  harnessRef:
+    name: kagent-default
+  egressPolicyRefs:
+    - name: ticket-api

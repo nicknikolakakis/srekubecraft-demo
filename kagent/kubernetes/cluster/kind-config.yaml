@@ -1,0 +1,10 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: kagent
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      # kagent API and A2A gateway on localhost:8083
+      - containerPort: 30083
+        hostPort: 8083
+        listenAddress: "127.0.0.1"

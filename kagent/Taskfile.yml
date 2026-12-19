@@ -1,0 +1,39 @@
+version: "3"
+
+silent: true
+
+tasks:
+  up:
+    desc: Kind cluster, kagent install, Flux and the agents from Git
+    cmds:
+      - scripts/up.sh
+
+  pods:
+    desc: One turn per agent, then the Session list, the Pods and the atelet RPCs
+    cmds:
+      - scripts/demo.sh pods
+
+  egress:
+    desc: Same template, two Agents, one of them reaches the ticket API
+    cmds:
+      - scripts/demo.sh egress
+
+  approve:
+    desc: A scale call pauses for approval and resumes on the same task
+    cmds:
+      - scripts/demo.sh approve
+
+  subagent:
+    desc: The scribe subagent uses the grant of its parent
+    cmds:
+      - scripts/demo.sh subagent
+
+  revoke:
+    desc: Remove the policy reference and call again from the same Session
+    cmds:
+      - scripts/demo.sh revoke
+
+  down:
+    desc: Delete the kind cluster
+    cmds:
+      - kind delete cluster --name kagent

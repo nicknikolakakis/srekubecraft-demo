@@ -1,0 +1,50 @@
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: oncall
+  namespace: kagent
+spec:
+  description: On-call triage for the cluster where kagent runs.
+  modelConfig:
+    name: default-model-config
+  systemPrompt: |
+    You are the on-call engineer for this Kubernetes cluster.
+    Investigate with the read-only tools first and state what you found.
+    Change the cluster only when the user asks for a specific change.
+    Hand over to the scribe when the user asks for an incident note.
+  tools:
+    - mcp:
+        server:
+          kind: RemoteMCPServer
+          name: kagent-tool-server
+        tools:
+          - k8s_get_resources
+          - k8s_describe_resource
+          - k8s_get_events
+          - k8s_get_pod_logs
+    - mcp:
+        requireApproval: true
+        server:
+          kind: RemoteMCPServer
+          name: kagent-tool-server
+        tools:
+          - k8s_scale
+          - k8s_rollout
+    - subAgent:
+        name: scribe
+        description: Writes the incident note to a file in the workspace.
+        templateRef:
+          name: scribe
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: scribe
+  namespace: kagent
+spec:
+  description: Writes incident notes.
+  modelConfig:
+    name: default-model-config
+  systemPrompt: |
+    You write short incident notes as Markdown files in the workspace.
+    Use only what the conversation already established.
