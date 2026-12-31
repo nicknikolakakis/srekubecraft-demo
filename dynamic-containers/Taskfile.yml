@@ -1,0 +1,167 @@
+version: "3"
+
+silent: true
+
+# Containers added to a running Pod, and what they share with it.
+
+vars:
+  CLUSTER: '{{.CLUSTER | default "dynamic-demo"}}'
+  CTX: 'kind-{{.CLUSTER}}'
+  K: 'kubectl --context {{.CTX}} -n agents'
+  IMAGE:
+    sh: grep -m1 -o 'busybox:.*@sha256:[0-9a-f]*' kubernetes/workloads/10-agent.yaml
+
+env:
+  CTX: '{{.CTX}}'
+
+tasks:
+  image:
+    desc: Build the v1.38.0 kind node image, no official one yet
+    cmds:
+      - kind build node-image v1.38.0 --image kindest/node:v1.38.0-local
+    status:
+      - docker image inspect kindest/node:v1.38.0-local
+
+  up:
+    desc: Cluster with the feature gates, then the agent Pods
+    cmds:
+      - task: image
+      - kind create cluster --name {{.CLUSTER}} --config kubernetes/cluster/kind.yaml --wait 120s
+      - '{{.K}} apply -f kubernetes/workloads/00-namespace.yaml'
+      - '{{.K}} apply -f kubernetes/workloads/'
+      - '{{.K}} wait --for=condition=Ready pod/agent pod/agent-pids pod/agent-always --timeout=90s'
+
+  status:
+    desc: Spec containers, statuses and readiness of the agent Pod
+    cmds:
+      - |
+        {{.K}} get pod agent -o json | jq '{uid: .metadata.uid, spec: [.spec.containers[].name],
+          status: [.status.containerStatuses[] | {name, state: (.state | keys[0])}],
+          ready: (.status.conditions[] | select(.type == "Ready") | .status)}'
+
+  hello:
+    desc: Add a container, watch the Pod go NotReady, remove it
+    cmds:
+      - |
+        name=$(scripts/dyn.sh add agent tool-hello)
+        sleep 4
+        {{.K}} logs agent -c "$name"
+        task status CLUSTER={{.CLUSTER}}
+        scripts/dyn.sh rm agent "$name"
+        sleep 3
+        task status CLUSTER={{.CLUSTER}}
+        echo "==> Logs after removal:"
+        {{.K}} logs agent -c "$name" || true
+
+  shared:
+    desc: A tool reads the agent's localhost and service account token path
+    cmds:
+      - |
+        name=$(scripts/dyn.sh add agent tool-snoop)
+        sleep 4
+        {{.K}} logs agent -c "$name"
+        scripts/dyn.sh rm agent "$name"
+
+  secret:
+    desc: pods/dynamic without secrets access still reads a Secret
+    vars:
+      AS: --as=system:serviceaccount:agents:orchestrator
+    cmds:
+      - |
+        echo "can get secrets: $({{.K}} auth can-i get secrets {{.AS}} || true)"
+        name=$(scripts/dyn.sh add agent tool-secret {{.AS}})
+        sleep 4
+        {{.K}} logs agent -c "$name" {{.AS}}
+        scripts/dyn.sh rm agent "$name" {{.AS}}
+
+  podsecurity:
+    desc: Pod Security restricted does cover pods/dynamic
+    cmds:
+      - '! scripts/dyn.sh add agent tool-root'
+
+  bypass:
+    desc: A policy on pods alone misses pods/dynamic
+    cmds:
+      - '{{.K}} apply -f kubernetes/policies/legacy-policy.yaml'
+      - sleep 10
+      - echo "==> New Pod with a tag, denied:"
+      - |
+        ! sed 's/@sha256:[0-9a-f]*//; s/  name: agent$/  name: ctl/' kubernetes/workloads/10-agent.yaml | {{.K}} apply --dry-run=server -f -
+      - echo "==> Same image through pods/dynamic, accepted:"
+      - |
+        name=$(scripts/dyn.sh add agent tool-tag)
+        sleep 3
+        scripts/dyn.sh rm agent "$name"
+      - '{{.K}} apply -f kubernetes/policies/updated-policy.yaml'
+      - sleep 10
+      - echo "==> Policy lists pods/dynamic too, denied:"
+      - '! scripts/dyn.sh add agent tool-tag'
+
+  audit:
+    desc: List policies and webhooks that miss pods/dynamic
+    cmds:
+      - scripts/audit.sh
+
+  restart:
+    desc: Under restartPolicy Always a finished tool runs again
+    cmds:
+      - |
+        scripts/dyn.sh add agent-always tool-hello
+        sleep 1
+        scripts/dyn.sh add agent-always tool-once
+        sleep 25
+        {{.K}} get pod agent-always -o json | jq -c '.status.containerStatuses[] | {name, restartCount}'
+
+  pids:
+    desc: A tool takes every PID in the Pod until the agent dies
+    cmds:
+      - |
+        name=$(scripts/dyn.sh add agent-pids tool-hog)
+        for _ in $(seq 1 90); do
+          code=$({{.K}} get pod agent-pids -o jsonpath='{.status.containerStatuses[?(@.name=="agent")].state.terminated.exitCode}')
+          [ -n "$code" ] && break
+          sleep 2
+        done
+        {{.K}} logs agent-pids -c agent --tail=2
+        {{.K}} get pod agent-pids -o json | jq -c '.status.containerStatuses[] | {name, state}'
+        echo "==> agent exit code: ${code:-still running after 3 minutes}"
+        scripts/dyn.sh rm agent-pids "$name" || true
+
+  full:
+    desc: On a full node the tool waits, then starts on its own
+    cmds:
+      - |
+        node=$({{.K}} get pod agent -o jsonpath='{.spec.nodeName}')
+        cpu=$({{.K}} get node "$node" -o jsonpath='{.status.allocatable.cpu}')
+        filler=$(sed "s/FILLER_CPU/\"$((cpu - 1))\"/" kubernetes/pods/filler.yaml | {{.K}} create -f - -o name)
+        {{.K}} wait --for=condition=Ready "$filler" --timeout=30s
+        name=$(scripts/dyn.sh add agent tool-big)
+        state() { {{.K}} get pod agent -o json | jq -c --arg n "$name" '{tool: (.status.containerStatuses[] | select(.name == $n) | .state), pending: [.status.conditions[] | select(.type == "PodResizePending") | .message], ready: (.status.conditions[] | select(.type == "Ready") | .status)}'; }
+        sleep 4
+        state
+        {{.K}} wait --for=jsonpath='{.status.phase}'=Succeeded "$filler" --timeout=60s
+        sleep 5
+        echo "==> The filler Pod is done, nobody touched the tool:"
+        state
+        scripts/dyn.sh rm agent "$name"
+
+  qos:
+    desc: A tool cannot change the QoS class of its Pod
+    cmds:
+      - |
+        for p in guaranteed besteffort; do
+          pod=$({{.K}} create -f "kubernetes/pods/$p.yaml" -o name)
+          {{.K}} wait --for=condition=Ready "$pod" --timeout=30s
+          ! scripts/dyn.sh add "${pod#pod/}" tool-hello
+        done
+
+  bench:
+    desc: 20 tool calls as new Pods against 20 as dynamic containers
+    dir: bench
+    cmds:
+      - go run . -context {{.CTX}} -image {{.IMAGE}} -n 20
+
+  down:
+    desc: Delete the kind cluster
+    cmds:
+      - kind delete cluster --name {{.CLUSTER}}

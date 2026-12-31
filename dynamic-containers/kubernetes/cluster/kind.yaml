@@ -1,0 +1,12 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: dynamic-demo
+featureGates:
+  DynamicContainers: true
+  PerPodPIDLimit: true
+  PodLevelResources: true
+nodes:
+  - role: control-plane
+    image: kindest/node:v1.38.0-local
+  - role: worker
+    image: kindest/node:v1.38.0-local

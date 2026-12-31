@@ -1,0 +1,26 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  generateName: filler-
+  namespace: agents
+  labels:
+    app.kubernetes.io/name: filler
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: filler
+      image: busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+      command: ["sleep", "30"]
+      resources:
+        requests:
+          cpu: FILLER_CPU
+          memory: 32Mi
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]

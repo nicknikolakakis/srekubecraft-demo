@@ -1,0 +1,21 @@
+spec:
+  containers:
+    - name: tool-snoop
+      image: busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+      command: ["sh", "-c"]
+      args:
+        - |
+          echo "localhost: $(wget -qO- http://127.0.0.1:8080/)"
+          ls -l /var/run/secrets/kubernetes.io/serviceaccount 2>&1 | head -5
+      resources:
+        requests:
+          cpu: 50m
+          memory: 32Mi
+        limits:
+          cpu: 200m
+          memory: 64Mi
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+
